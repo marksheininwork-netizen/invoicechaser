@@ -1,0 +1,145 @@
+name: InvoiceChaser native simulator screenshots
+on:
+  push:
+    branches: [invoicechaser-native-simulator-shots]
+    paths: ['.github/workflows/native-simulator-shots.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.repository == 'marksheininwork-netizen/invoicechaser'
+    timeout-minutes: 18
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iphone, ipad]
+    env:
+      FAMILY: ${{ matrix.family }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Configure an isolated UI test scheme
+        run: |
+          cat > ios/src/StoreScreenshots.swift <<'SWIFT'
+          import XCTest
+
+          final class StoreScreenshots: XCTestCase {
+              override func setUp() {
+                  super.setUp()
+                  continueAfterFailure = false
+              }
+              private func take(_ label: String) {
+                  let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                  attachment.name = label
+                  attachment.lifetime = .keepAlways
+                  add(attachment)
+              }
+              func testInvoiceDeskAndEntry() {
+                  let app = XCUIApplication()
+                  app.launch()
+                  let web = app.webViews.firstMatch
+                  XCTAssertTrue(web.waitForExistence(timeout: 25))
+                  let open = web.links.matching(NSPredicate(format: "label CONTAINS[c] %@", "Open your invoice desk")).firstMatch
+                  XCTAssertTrue(open.waitForExistence(timeout: 45), app.debugDescription)
+                  open.tap()
+                  let desk = web.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Invoice desk")).firstMatch
+                  XCTAssertTrue(desk.waitForExistence(timeout: 15))
+                  let create = web.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Add invoice")).firstMatch
+                  for _ in 0..<3 where !create.isHittable { web.swipeUp() }
+                  XCTAssertTrue(create.isHittable, app.debugDescription)
+                  _ = desk.frame
+                  take("01 Invoice desk")
+                  create.tap()
+                  let save = web.buttons.matching(NSPredicate(format: "label ==[c] %@", "Save invoice")).firstMatch
+                  XCTAssertTrue(save.waitForExistence(timeout: 15), app.debugDescription)
+                  if app.keyboards.firstMatch.exists { web.swipeUp() }
+                  for _ in 0..<3 where !save.isHittable { web.swipeUp() }
+                  XCTAssertTrue(save.isHittable, app.debugDescription)
+                  _ = save.frame
+                  take("02 Add invoice")
+              }
+          }
+          SWIFT
+          # The checked-in plist predates this simulator harness and omits the executable key.
+          # Set it in the disposable checkout only; do not modify the shipping target or metadata.
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string $(EXECUTABLE_NAME)' ios/src/InvoiceChaser/Info.plist
+          ruby <<'RUBY'
+          require 'xcodeproj'
+          path = 'ios/src/InvoiceChaser.xcodeproj'
+          project = Xcodeproj::Project.open(path)
+          app = project.targets.find { |target| target.name == 'InvoiceChaser' } or abort 'No app target'
+          test = project.new_target(:ui_test_bundle, 'StoreScreenshots', :ios, '15.0')
+          test.source_build_phase.add_file_reference(project.main_group.new_file('StoreScreenshots.swift'))
+          test.add_dependency(app)
+          test.build_configurations.each do |config|
+            config.build_settings.merge!({
+              'TEST_TARGET_NAME' => app.name, 'GENERATE_INFOPLIST_FILE' => 'YES',
+              'PRODUCT_NAME' => 'StoreScreenshots', 'EXECUTABLE_NAME' => 'StoreScreenshots',
+              'PRODUCT_BUNDLE_IDENTIFIER' => 'com.mariasheinin.invoicechaser.screenshots',
+              'SWIFT_VERSION' => '5.0', 'TARGETED_DEVICE_FAMILY' => '1,2'
+            })
+          end
+          project.save
+          scheme = Xcodeproj::XCScheme.new
+          scheme.add_build_target(app)
+          scheme.add_test_target(test)
+          scheme.save_as(path, 'InvoiceChaserStoreScreenshots', true)
+          RUBY
+      - name: Capture the real app on a supported device
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list devices available -j > devices.json
+          device=$(python3 - <<'PY'
+          import json, os
+          names = (['iPhone 17 Pro', 'iPhone 16 Pro'] if os.environ['FAMILY'] == 'iphone' else
+                   ['iPad Pro 13-inch (M5)', 'iPad Pro 13-inch (M4)'])
+          values = json.load(open('devices.json'))['devices']
+          for runtime, devs in sorted(values.items(), key=lambda v: tuple(map(int,v[0].split('iOS-')[-1].split('-'))) if 'iOS-' in v[0] else (), reverse=True):
+              if 'iOS-' not in runtime: continue
+              for name in names:
+                  for dev in devs:
+                      if dev['name'] == name and dev.get('isAvailable'):
+                          print(dev['udid']); raise SystemExit
+          raise SystemExit(f'No supported device: {names}')
+          PY
+          )
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          xcodebuild -project ios/src/InvoiceChaser.xcodeproj -scheme InvoiceChaserStoreScreenshots \
+            -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/InvoiceChaser.xcresult" \
+            SUPPORTED_PLATFORMS=iphonesimulator CODE_SIGNING_ALLOWED=NO test
+          mkdir -p exported screenshots
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/InvoiceChaser.xcresult" --output-path exported
+          python3 - <<'PY'
+          import json, os, pathlib, shutil, struct
+          root = pathlib.Path('exported')
+          family = os.environ['FAMILY']
+          expected = {(1179,2556),(1206,2622)} if family=='iphone' else {(2048,2732),(2064,2752)}
+          count = 0
+          for group in json.loads((root/'manifest.json').read_text()):
+              for att in group.get('attachments', []):
+                  name = att.get('suggestedHumanReadableName','')
+                  label = next((key for key in ('01 Invoice desk', '02 Add invoice') if name.startswith(key)),None)
+                  if not label: continue
+                  src = root/att['exportedFileName']
+                  with src.open('rb') as f: hdr = f.read(24)
+                  if hdr[:8] != b'\x89PNG\r\n\x1a\n': raise SystemExit(f'Not a PNG: {src}')
+                  dims = struct.unpack('>II',hdr[16:24])
+                  if dims not in expected: raise SystemExit(f'{family}: unsupported dimensions {dims}')
+                  shutil.copyfile(src, pathlib.Path('screenshots')/f'{family}-{label.lower().replace(" ","-")}.png')
+                  count += 1
+          if count != 2: raise SystemExit(f'Expected 2 named screenshots, got {count}')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: invoicechaser-${{ matrix.family }}-simulator-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
