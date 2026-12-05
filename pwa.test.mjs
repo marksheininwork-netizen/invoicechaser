@@ -32,3 +32,13 @@ test('the page links its manifest and registers the offline shell', () => {
   assert.ok(readFileSync(join(root, 'privacy.html'), 'utf8').length > 100);
   assert.ok(readFileSync(join(root, 'support.html'), 'utf8').length > 100);
 });
+
+test('public pages use only first-party page links and the support email app', () => {
+  for (const page of ['index.html', 'privacy.html', 'support.html']) {
+    const html = readFileSync(join(root, page), 'utf8');
+    assert.doesNotMatch(html, /github/i, page);
+    assert.doesNotMatch(html, /href=["'](?:https?:)?\/\//i, page);
+  }
+  assert.match(readFileSync(join(root, 'support.html'), 'utf8'), /href="mailto:support@atlaspointdigital\.com\?/);
+  assert.match(readFileSync(join(root, 'privacy.html'), 'utf8'), /logs and retains visitors’ IP addresses/);
+});
