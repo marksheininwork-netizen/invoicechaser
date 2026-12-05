@@ -1,0 +1,65 @@
+name: InvoiceChaser WebKit screenshot backup
+on:
+  push:
+    branches: [invoicechaser-webkit-screenshot-backup]
+    paths: ['.github/workflows/webkit-screenshot-backup.yml']
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.repository == 'marksheininwork-netizen/invoicechaser'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install a pinned WebKit browser test runner
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --no-audit --no-fund playwright@1.54.2
+          npx playwright install --with-deps webkit
+      - name: Capture live InvoiceChaser at actual App Store pixel sizes
+        run: |
+          cd "$RUNNER_TEMP"
+          cat > invoice-capture.cjs <<'JS'
+          const {webkit}=require('playwright');
+          const fs=require('node:fs');
+          (async()=>{
+            const browser=await webkit.launch();
+            fs.mkdirSync('shots');
+            for(const d of [{name:'iPhone',width:402,height:874,dpr:3},{name:'iPad',width:1032,height:1376,dpr:2}]){
+              const p=await browser.newPage({viewport:{width:d.width,height:d.height},deviceScaleFactor:d.dpr,hasTouch:true,isMobile:true,locale:'en-US',timezoneId:'America/New_York',colorScheme:'light',reducedMotion:'reduce',serviceWorkers:'block'});
+              const u='https://marksheininwork-netizen.github.io/invoicechaser/';
+              const r=await p.goto(u,{waitUntil:'networkidle'});
+              if(!r?.ok())throw Error('Site did not load successfully');
+              await p.locator('#invoices tr').first().waitFor();
+              if(!(await p.locator('#invoices').innerText()).includes('INV-104'))throw Error('Expected built-in sample invoices');
+              async function shot(name, selector, top){
+                await p.locator(selector).evaluate((el,offset)=>window.scrollTo({top:el.getBoundingClientRect().top+window.scrollY-offset,behavior:'instant'}),top);
+                await p.evaluate(()=>new Promise(requestAnimationFrame));
+                const path='shots/'+d.name+'_'+name+'.png';
+                const out=await p.screenshot({path,animations:'disabled',scale:'device'});
+                if(out.readUInt32BE(16)!==d.width*d.dpr||out.readUInt32BE(20)!==d.height*d.dpr)throw Error('Wrong dimensions for '+path);
+                console.log(path+' '+out.readUInt32BE(16)+'x'+out.readUInt32BE(20));
+              }
+              await shot('01_Invoice_Desk','.workspace-heading',24);
+              await p.locator('#add-toggle').click();
+              await p.locator('#invoice-form').waitFor();
+              await p.locator('[name=client]').fill('Harbor Studio (sample)');
+              await p.locator('[name=number]').fill('DEMO-105');
+              await p.locator('[name=amount]').fill('850');
+              await p.locator('[name=paidAmount]').fill('200');
+              await p.locator('[name=due]').fill('2026-12-31');
+              await p.locator('#invoice-form').evaluate(e=>{if(e.contains(document.activeElement)) document.activeElement.blur()});
+              await shot('02_Add_Invoice','#invoice-form',32);
+              await p.close();
+            }
+            await browser.close();
+            fs.writeFileSync('shots/PROVENANCE.txt','Real publicly deployed InvoiceChaser UI rendered by desktop-hosted Playwright WebKit at iPhone/iPad viewport and device scale. Browser chrome was not included. These are web-emulation captures, not iOS simulator or device screenshots. All records shown are application defaults or explicitly fictional; no records were saved.\n');
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          node invoice-capture.cjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: InvoiceChaser-WebKit-screenshot-backup
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: error
+          retention-days: 7
