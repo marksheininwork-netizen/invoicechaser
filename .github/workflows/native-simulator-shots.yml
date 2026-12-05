@@ -63,6 +63,9 @@ jobs:
               }
           }
           SWIFT
+          # The checked-in plist predates this simulator harness and omits the executable key.
+          # Set it in the disposable checkout only; do not modify the shipping target or metadata.
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string $(EXECUTABLE_NAME)' ios/src/InvoiceChaser/Info.plist
           ruby <<'RUBY'
           require 'xcodeproj'
           path = 'ios/src/InvoiceChaser.xcodeproj'
