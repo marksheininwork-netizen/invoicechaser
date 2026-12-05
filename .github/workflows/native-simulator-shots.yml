@@ -74,6 +74,7 @@ jobs:
           test.build_configurations.each do |config|
             config.build_settings.merge!({
               'TEST_TARGET_NAME' => app.name, 'GENERATE_INFOPLIST_FILE' => 'YES',
+              'PRODUCT_NAME' => 'StoreScreenshots', 'EXECUTABLE_NAME' => 'StoreScreenshots',
               'PRODUCT_BUNDLE_IDENTIFIER' => 'com.mariasheinin.invoicechaser.screenshots',
               'SWIFT_VERSION' => '5.0', 'TARGETED_DEVICE_FAMILY' => '1,2'
             })
